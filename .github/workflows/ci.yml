@@ -42,7 +42,7 @@ jobs:
           curl -sSfLO $base/$f
           curl -sSfL $base/gitleaks_${v}_checksums.txt | grep " $f\$" | sha256sum -c -
           mkdir -p "$HOME/bin"
-          if [ "$RUNNER_OS" = Windows ]; then unzip -q $f gitleaks.exe -d "$HOME/bin"; else tar -xzf $f -C "$HOME/bin" gitleaks; fi
+          if [ "$RUNNER_OS" = Windows ]; then 7z e -y -bso0 $f gitleaks.exe -o"$HOME/bin"; else tar -xzf $f -C "$HOME/bin" gitleaks; fi
           rm $f && echo "$HOME/bin" >> "$GITHUB_PATH"
       - name: Gate
         shell: bash
