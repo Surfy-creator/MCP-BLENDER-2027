@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const f=(JSON.parse(s).tool_input||{}).file_path||'';if(f.endsWith('.rs'))require('child_process').spawnSync('rustfmt',['--edition','2024',f],{stdio:'inherit'})})\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

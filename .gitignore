@@ -1,0 +1,12 @@
+# Private pipeline tracking (Claude only) and local Claude Code settings
+.pipeline/
+.claude/settings.local.json
+# Build output (anchored)
+/target/
+# Heavy dossier media
+dossier/video/*.mp4
+dossier/video/*.webm
+# Python caches of the Blender add-on
+__pycache__/
+*.pyc
+/.gate-*.log
