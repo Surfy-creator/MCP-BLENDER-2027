@@ -30,7 +30,8 @@ step clippy cargo clippy --all-targets -- -D warnings
 step test cargo test --quiet
 step addon-test "$PYTHON" -I -m unittest discover -s addon/tests
 if [ -n "${BLENDER_EXE:-}" ]; then step blender-test cargo test --quiet -- --ignored
-else skip_step blender-test "BLENDER_EXE not set"; fi
+elif [ -n "${CI:-}" ]; then skip_step blender-test "no Blender on CI runners"
+else echo "FAIL blender-test (set BLENDER_EXE: a batch gate runs against a real Blender)"; fail=$((fail+1)); failed_steps="$failed_steps blender-test"; fi
 # Security and lint tools are required: a missing tool fails the gate, it is never skipped.
 step audit cargo audit --deny warnings
 step no-egress no_egress
