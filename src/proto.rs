@@ -87,7 +87,11 @@ mod tests {
     const KEY: [u8; KEY_LEN] = [7; KEY_LEN];
 
     /// Test double of the add-on's server handshake; `role` lets a test forge the label.
-    fn fake_server(key: [u8; KEY_LEN], role: &'static [u8]) -> (u16, thread::JoinHandle<bool>) {
+    fn fake_server(
+        key: [u8; KEY_LEN],
+        proof_key: [u8; KEY_LEN],
+        role: &'static [u8],
+    ) -> (u16, thread::JoinHandle<bool>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let h = thread::spawn(move || {
@@ -98,7 +102,7 @@ mod tests {
             let (nc, tag) = msg.split_at(NONCE_LEN);
             let ok = mac(&key, b"client", &ns, nc).verify_slice(tag).is_ok();
             if ok {
-                let t = mac(&key, role, nc, &ns).finalize().into_bytes();
+                let t = mac(&proof_key, role, nc, &ns).finalize().into_bytes();
                 write_frame(&mut s, &t).unwrap();
             }
             ok
@@ -122,14 +126,14 @@ mod tests {
 
     #[test]
     fn handshake_succeeds_with_same_key() {
-        let (port, h) = fake_server(KEY, b"server");
+        let (port, h) = fake_server(KEY, KEY, b"server");
         client_handshake(&mut connect(port), &KEY).unwrap();
         assert!(h.join().unwrap());
     }
 
     #[test]
     fn wrong_key_is_refused_by_server() {
-        let (port, h) = fake_server([1; KEY_LEN], b"server");
+        let (port, h) = fake_server([1; KEY_LEN], [1; KEY_LEN], b"server");
         let err = client_handshake(&mut connect(port), &KEY).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert!(!h.join().unwrap());
@@ -138,10 +142,30 @@ mod tests {
     #[test]
     fn reflected_role_label_is_rejected_by_client() {
         // A server that answers with a client-labelled proof (a reflection) must not pass.
-        let (port, h) = fake_server(KEY, b"client");
+        let (port, h) = fake_server(KEY, KEY, b"client");
         let err = client_handshake(&mut connect(port), &KEY).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert!(h.join().unwrap());
+    }
+
+    #[test]
+    fn server_proof_under_another_key_is_rejected() {
+        let (port, h) = fake_server(KEY, [1; KEY_LEN], b"server");
+        let err = client_handshake(&mut connect(port), &KEY).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(h.join().unwrap());
+    }
+
+    #[test]
+    fn session_debug_hides_the_key() {
+        let s = crate::session::Session {
+            pid: 1,
+            port: 2,
+            key: [0xab; KEY_LEN],
+            path: "x".into(),
+        };
+        assert!(!format!("{s:?}").contains("171"));
+        assert!(format!("{s:?}").contains("redacted"));
     }
 
     #[test]

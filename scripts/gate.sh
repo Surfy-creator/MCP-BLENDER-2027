@@ -20,7 +20,8 @@ PYTHON=${PYTHON:-python3}
 
 no_egress() {
   # The add-on and the server must not contain network-client or URL code (spec S6).
-  ! grep -rnE --include='*.py' '(import|from) +(urllib|requests|http|ftplib|webbrowser|smtplib|xmlrpc)\b|create_connection|\.connect\(' addon/bmcp \
+  [ -f addon/bmcp/__init__.py ] && [ -f Cargo.lock ] \
+  && ! grep -rnE --include='*.py' '(import|from) +(urllib|requests|http|ftplib|webbrowser|smtplib|xmlrpc)\b|create_connection|\.connect\(' addon/bmcp \
   && ! grep -nE '^name = "(reqwest|hyper|ureq|curl|attohttpc|isahc)"' Cargo.lock
 }
 
@@ -33,6 +34,10 @@ else skip_step blender-test "BLENDER_EXE not set"; fi
 if command -v cargo-audit >/dev/null; then step audit cargo audit --deny warnings
 else skip_step audit "cargo-audit not installed"; fi
 step no-egress no_egress
+if command -v gitleaks >/dev/null; then step secrets gitleaks detect --no-banner --redact
+else skip_step secrets "gitleaks not installed"; fi
+if command -v ruff >/dev/null; then step addon-lint ruff check addon
+else skip_step addon-lint "ruff not installed"; fi
 
 [ $fail -eq 0 ] && verdict=pass || verdict=fail
 echo "GATE $verdict passed=$pass failed=$fail skipped=$skip${failed_steps:+ failed_steps:$failed_steps}"

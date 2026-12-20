@@ -6,12 +6,22 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Session {
     pub pid: u32,
     pub port: u16,
     pub key: [u8; KEY_LEN],
     pub path: PathBuf,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("pid", &self.pid)
+            .field("port", &self.port)
+            .field("key", &"<redacted>")
+            .finish()
+    }
 }
 
 /// `$BMCP_HOME/sessions`, else `%LOCALAPPDATA%\bmcp\sessions`, else `~/.local/state/bmcp/sessions`.

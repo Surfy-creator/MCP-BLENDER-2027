@@ -49,6 +49,8 @@ def _tick():
 def register():
     import bpy
 
+    if bpy.app.background:
+        return  # headless scripts serve only when they call serve_blocking() themselves
     _start()
     bpy.app.timers.register(_tick, persistent=True)
 

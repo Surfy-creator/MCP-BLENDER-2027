@@ -7,7 +7,9 @@ use std::io;
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Windows reports a closed loopback port as refused only after ~2.05 s (SYN retries,
+/// measured): below that the error is `TimedOut` and a dead session could not be told apart.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Long enough for a render; the add-on gives up on its side after the same delay.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -33,11 +35,16 @@ impl Client {
     }
 
     /// Connects to the Blender named by `BMCP_PID`, else to the newest live session.
-    /// Session files whose port refuses connections are stale (Blender gone) and removed.
     pub fn connect_default() -> Result<Self, String> {
-        let wanted = std::env::var("BMCP_PID").ok();
-        for s in session::list(&session::dir()) {
-            if wanted.as_deref().is_some_and(|w| w != s.pid.to_string()) {
+        Self::connect_in(&session::dir(), std::env::var("BMCP_PID").ok().as_deref())
+    }
+
+    /// Tries each session of `dir`, newest first. A session that fails is skipped; its file
+    /// is removed only when the port refuses connections (that Blender is gone).
+    pub fn connect_in(dir: &std::path::Path, pid: Option<&str>) -> Result<Self, String> {
+        let mut errors = Vec::new();
+        for s in session::list(dir) {
+            if pid.is_some_and(|p| p != s.pid.to_string()) {
                 continue;
             }
             match Self::connect(&s) {
@@ -45,10 +52,15 @@ impl Client {
                 Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
                     let _ = std::fs::remove_file(&s.path);
                 }
-                Err(e) => return Err(format!("Blender pid {}: {e}", s.pid)),
+                Err(e) => errors.push(format!("pid {}: {e}", s.pid)),
             }
         }
-        Err("no Blender running bmcp (enable the add-on, or run `bmcp headless`)".into())
+        match errors.is_empty() {
+            true => {
+                Err("no Blender running bmcp (enable the add-on, or run `bmcp headless`)".into())
+            }
+            false => Err(format!("no Blender answered ({})", errors.join("; "))),
+        }
     }
 
     /// Runs one op; `Err` holds the add-on's one-line error or a transport error.

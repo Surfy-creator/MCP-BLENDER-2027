@@ -6,40 +6,76 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-struct Blender {
-    child: Child,
-    home: PathBuf,
+fn blender_exe() -> PathBuf {
+    std::env::var_os("BLENDER_EXE")
+        .expect("set BLENDER_EXE")
+        .into()
 }
 
-impl Drop for Blender {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.home);
+fn addon_parent() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("addon")
+}
+
+/// A fresh folder for one test's session files, removed with its Blenders.
+struct Home {
+    dir: PathBuf,
+    blenders: Vec<Child>,
+}
+
+impl Home {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("bmcp-it-{name}-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fresh test folder");
+        Self {
+            dir,
+            blenders: Vec::new(),
+        }
+    }
+
+    fn sessions(&self) -> PathBuf {
+        self.dir.join("sessions")
+    }
+
+    /// Starts one more headless Blender and returns its session once written.
+    fn spawn(&mut self) -> session::Session {
+        let before = session::list(&self.sessions()).len();
+        let child = headless::command(&blender_exe(), &addon_parent(), None)
+            .env("BMCP_HOME", &self.dir)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start Blender");
+        let pid = child.id();
+        self.blenders.push(child);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let all = session::list(&self.sessions());
+            if all.len() > before
+                && let Some(s) = all.into_iter().find(|s| s.pid == pid)
+            {
+                return s;
+            }
+            assert!(Instant::now() < deadline, "no session file after 60 s");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn kill(&mut self, pid: u32) {
+        let c = self.blenders.iter_mut().find(|c| c.id() == pid).unwrap();
+        c.kill().unwrap();
+        c.wait().unwrap();
     }
 }
 
-fn start() -> (Blender, session::Session) {
-    let exe = std::env::var_os("BLENDER_EXE").expect("set BLENDER_EXE");
-    let home = std::env::temp_dir().join(format!("bmcp-it-{}", std::process::id()));
-    std::fs::create_dir(&home).expect("fresh test folder");
-    let addon = Path::new(env!("CARGO_MANIFEST_DIR")).join("addon");
-    let child = headless::command(Path::new(&exe), &addon, None)
-        .env("BMCP_HOME", &home)
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .expect("start Blender");
-    let b = Blender { child, home };
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if let Some(s) = session::list(&b.home.join("sessions")).pop() {
-            return (b, s);
+impl Drop for Home {
+    fn drop(&mut self) {
+        for c in &mut self.blenders {
+            let _ = c.kill();
+            let _ = c.wait();
         }
-        assert!(Instant::now() < deadline, "no session file after 60 s");
-        std::thread::sleep(Duration::from_millis(200));
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -51,7 +87,8 @@ fn executed(s: &session::Session) -> u64 {
 #[test]
 #[ignore = "needs BLENDER_EXE"]
 fn bridge_against_real_blender() {
-    let (_blender, s) = start();
+    let mut home = Home::new("bridge");
+    let s = home.spawn();
 
     // Authenticated round trip, and a one-line error for an unknown op.
     let mut c = Client::connect(&s).unwrap();
@@ -66,7 +103,7 @@ fn bridge_against_real_blender() {
     wrong.key[0] ^= 1;
     assert!(Client::connect(&wrong).is_err());
 
-    // Garbage before the handshake, then an oversized frame after it: dropped, Blender alive.
+    // HTTP before the handshake, then an oversized frame after it: dropped, Blender alive.
     let mut raw = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
     raw.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
         .unwrap();
@@ -79,4 +116,48 @@ fn bridge_against_real_blender() {
 
     // Only the ping of `executed` itself ran in between.
     assert_eq!(executed(&s), before + 1);
+}
+
+#[test]
+#[ignore = "needs BLENDER_EXE"]
+fn dead_session_is_skipped_and_removed() {
+    let mut home = Home::new("stale");
+    let older = home.spawn();
+    let newer = home.spawn();
+    home.kill(newer.pid); // its session file stays behind, newest first in the list
+    assert!(newer.path.exists());
+
+    let t = Instant::now();
+    let c = Client::connect_in(&home.sessions(), None).unwrap();
+    assert_eq!(c.pid, older.pid);
+    assert!(!newer.path.exists(), "stale session file not removed");
+    eprintln!("dead session skipped in {:?}", t.elapsed());
+}
+
+#[test]
+#[ignore = "needs BLENDER_EXE"]
+fn register_is_inert_in_background() {
+    let home = Home::new("register");
+    let out = Command::new(blender_exe())
+        .args([
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+        ])
+        .args([
+            "--python-expr",
+            "import os,sys;sys.path.insert(0,os.environ['BMCP_ADDON_PARENT']);import bmcp;\
+             bmcp.register();assert bmcp._server is None,'server started';bmcp.unregister()",
+        ])
+        .env("BMCP_ADDON_PARENT", addon_parent())
+        .env("BMCP_HOME", &home.dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(session::list(&home.sessions()).is_empty());
 }
