@@ -140,7 +140,7 @@ class Server:
             return  # cancelled while queued
         try:
             call.reply["ok"] = self._execute(call.op, call.args)
-        except Exception as e:  # reported to the client, Blender keeps running
+        except Exception as e:  # noqa: BLE001 — op boundary: any error goes back to the client, Blender keeps running
             call.reply["err"] = short_error(e)
         finally:
             self.executed += 1

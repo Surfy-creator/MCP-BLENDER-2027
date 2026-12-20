@@ -11,8 +11,8 @@ import threading
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from bmcp import server as srv  # noqa: E402
-from bmcp import wire  # noqa: E402
+from bmcp import server as srv
+from bmcp import wire
 
 
 def execute(op, args):
