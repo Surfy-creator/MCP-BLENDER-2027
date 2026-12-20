@@ -1,18 +1,22 @@
-use bmcp::bridge::Client;
-use bmcp::headless;
-use serde_json::Value;
+use bmcp::{bridge::Client, headless, mcp, tools};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "usage: bmcp <op> ['<json args>'] | bmcp headless [--blender EXE] [--addon DIR] [file.blend]";
+const USAGE: &str = "usage: bmcp <scene|ops|look|py|help> ['<json>'|@file.json]
+       bmcp ops '[[op,{args}],...]'
+       bmcp mcp                  MCP server on stdio
+       bmcp ping                 check the link to Blender
+       bmcp headless [--blender EXE] [--addon DIR] [file.blend]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         None | Some("-h" | "--help") => Err(USAGE.to_string()),
         Some("headless") => run_headless(&args[1..]),
-        Some(op) => call(op, args.get(1).map(String::as_str)),
+        Some("mcp") => mcp::serve().map_err(|e| e.to_string()),
+        Some("ping") => ping(),
+        Some(tool) => cli_tool(tool, args.get(1).map(String::as_str)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -23,13 +27,29 @@ fn main() -> ExitCode {
     }
 }
 
-fn call(op: &str, json: Option<&str>) -> Result<(), String> {
-    let args: Value = match json {
-        Some(j) => serde_json::from_str(j).map_err(|e| format!("args: {e}"))?,
-        None => Value::Object(Default::default()),
+/// Same text as the MCP tool. A bare JSON array is the `ops` list itself.
+fn cli_tool(tool: &str, arg: Option<&str>) -> Result<(), String> {
+    let args = match arg {
+        None => json!({}),
+        Some(a) => {
+            let text = match a.strip_prefix('@') {
+                Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
+                None => a.to_string(),
+            };
+            match serde_json::from_str(&text).map_err(|e| format!("args: {e}"))? {
+                Value::Array(ops) => json!({ "ops": ops }),
+                v => v,
+            }
+        }
     };
-    let out = Client::connect_default()?.call(op, args)?;
-    println!("{out}");
+    println!("{}", tools::call(tool, args)?);
+    Ok(())
+}
+
+fn ping() -> Result<(), String> {
+    let mut c = Client::connect_default()?;
+    let v = c.call("ping", json!({}))?;
+    println!("pid {} · {}", c.pid, tools::render(v));
     Ok(())
 }
 

@@ -5,7 +5,8 @@ Rust binary `bmcp` (MCP stdio server + CLI + headless runner) ⇄ thin Python Bl
 Spec: `docs/02_Specification_v1.md`. Plan: `docs/03_Sprint-Plan.md`.
 
 ## Layout
-- `src/` — Rust crate `bmcp` (lib + bin): `proto` (framing, HMAC handshake), `session`
+- `src/` — Rust crate `bmcp` (lib + bin): `mcp` (stdio JSON-RPC), `tools` (the 5 tools, shared
+  with the CLI), `proto` (framing, HMAC handshake), `session`
   (session files), `bridge` (authenticated client), `headless` (Blender command), `main.rs` (CLI).
 - `tests/` — Rust integration tests; those needing Blender are `#[ignore]` and read `BLENDER_EXE`.
 - `addon/bmcp/` — Blender extension (`blender_manifest.toml`, Python). Tests: `addon/tests/`.

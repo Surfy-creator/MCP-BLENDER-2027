@@ -125,6 +125,82 @@ fn bridge_against_real_blender() {
     drop(stalled);
 }
 
+fn bmcp(home: &Home, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_bmcp"))
+        .args(args)
+        .env("BMCP_HOME", &home.dir)
+        .env_remove("BMCP_PID")
+        .output()
+        .unwrap()
+}
+
+/// One stdio MCP session: each request line in, every reply line out.
+fn mcp_session(home: &Home, requests: &[Value]) -> Vec<Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bmcp"))
+        .arg("mcp")
+        .env("BMCP_HOME", &home.dir)
+        .env_remove("BMCP_PID")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for r in requests {
+        writeln!(stdin, "{r}").unwrap();
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs BLENDER_EXE"]
+fn mcp_and_cli_give_the_same_text() {
+    let mut home = Home::new("mcp");
+    home.spawn();
+    let call = |id: u32, name: &str, args: Value| {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":args}})
+    };
+    let replies = mcp_session(
+        &home,
+        &[
+            json!({"jsonrpc":"2.0","id":0,"method":"initialize",
+                "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                "clientInfo":{"name":"test","version":"0"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            call(2, "help", json!({})),
+            call(3, "ops", json!({"ops":[["nope",{}],["nope",{}]]})),
+            call(4, "py", json!({"code":"1"})),
+        ],
+    );
+    assert_eq!(replies.len(), 5, "{replies:?}"); // the notification gets no reply
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap();
+    for (i, r) in replies.iter().enumerate() {
+        eprintln!("reply {i}: {} bytes", r.to_string().len());
+    }
+
+    let cli = bmcp(&home, &["help"]);
+    assert!(cli.status.success());
+    assert_eq!(String::from_utf8_lossy(&cli.stdout).trim_end(), text(2));
+
+    assert_eq!(
+        text(3),
+        "0 error: KeyError: \"unknown op 'nope'; help lists ops\"\nops 1+ not run"
+    );
+    let cli = bmcp(&home, &["ops", r#"[["nope",{}],["nope",{}]]"#]);
+    assert_eq!(String::from_utf8_lossy(&cli.stdout).trim_end(), text(3));
+
+    // Not served yet by the add-on: an error result, one line, ≤ 200 bytes.
+    assert_eq!(replies[4]["result"]["isError"], true);
+    assert!(text(4).len() <= 200 && !text(4).contains('\n'));
+}
+
 #[test]
 #[ignore = "needs BLENDER_EXE"]
 fn connect_flood_does_not_lock_clients_out() {
