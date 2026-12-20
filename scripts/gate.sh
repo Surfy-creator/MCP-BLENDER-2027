@@ -9,7 +9,8 @@ pass=0; fail=0; skip=0; failed_steps=""
 step() {
   local name=$1; shift
   if "$@" >".gate-$name.log" 2>&1; then echo "PASS $name"; pass=$((pass+1)); rm -f ".gate-$name.log"
-  else echo "FAIL $name (see .gate-$name.log)"; fail=$((fail+1)); failed_steps="$failed_steps $name"; fi
+  else echo "FAIL $name (see .gate-$name.log)"; fail=$((fail+1)); failed_steps="$failed_steps $name"
+    if [ -n "${CI:-}" ]; then tail -n 60 ".gate-$name.log"; fi; fi
 }
 skip_step() { echo "SKIP $1 ($2)"; skip=$((skip+1)); }
 
