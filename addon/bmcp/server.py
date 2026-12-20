@@ -29,7 +29,10 @@ def one_line(text):
 
 
 def short_error(e):
-    return one_line(f"{type(e).__name__}: {e}")
+    msg = e.args[0] if len(e.args) == 1 and isinstance(e.args[0], str) else str(e)
+    if type(e).__name__ == "BatchError":
+        return one_line(msg)  # already names the op and the cause
+    return one_line(f"{type(e).__name__}: {msg}")
 
 
 def write_session(directory, port, key):

@@ -14,23 +14,21 @@ const MAX_LINE: usize = 4 << 20;
 
 pub fn serve() -> io::Result<()> {
     let trace = std::env::var_os("BMCP_TRACE").is_some();
-    let stdin = io::stdin().lock();
+    let mut stdin = io::stdin().lock();
     let mut out = io::stdout().lock();
-    for line in stdin.lines() {
-        let line = line?;
-        let reply = if line.len() > MAX_LINE {
-            Some(error(Value::Null, -32600, "request too large"))
-        } else {
-            match serde_json::from_str::<Value>(&line) {
+    while let Some(line) = next_line(&mut stdin, MAX_LINE)? {
+        let reply = match line {
+            None => Some(error(Value::Null, -32600, "request too large")),
+            Some(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                 Ok(msg) => {
                     if trace {
                         eprintln!("bmcp: <- {}", msg["method"]);
                     }
                     handle(&msg, tools::call)
                 }
-                Err(_) if line.trim().is_empty() => None,
+                Err(_) if bytes.trim_ascii().is_empty() => None,
                 Err(_) => Some(error(Value::Null, -32700, "parse error")),
-            }
+            },
         };
         if let Some(r) = reply {
             writeln!(out, "{r}")?;
@@ -40,18 +38,67 @@ pub fn serve() -> io::Result<()> {
     Ok(())
 }
 
-/// One message in, at most one reply out (notifications get none). `call` runs a tool.
-pub fn handle(msg: &Value, call: impl Fn(&str, Value) -> Result<String, String>) -> Option<Value> {
-    let id = msg.get("id")?.clone();
-    let method = msg["method"].as_str().unwrap_or("");
-    let params = &msg["params"];
-    if let Some(v) = params["_meta"][META_VERSION].as_str() {
-        if v != MODERN {
-            return Some(json!({"jsonrpc": "2.0", "id": id, "error": {
-                "code": -32022, "message": "Unsupported protocol version",
-                "data": {"supported": [MODERN], "requested": v}}}));
+/// The next line without its newline, never holding more than `max` bytes: `Some(None)` for a
+/// line that was longer (it is skipped up to its end), `None` at end of input.
+fn next_line(r: &mut impl BufRead, max: usize) -> io::Result<Option<Option<Vec<u8>>>> {
+    let mut line = Vec::new();
+    let mut too_long = false;
+    loop {
+        let buf = r.fill_buf()?;
+        if buf.is_empty() {
+            return Ok((too_long || !line.is_empty()).then(|| (!too_long).then_some(line)));
         }
-        if !params["_meta"][META_CAPS].is_object() {
+        let (chunk, done) = match buf.iter().position(|&b| b == b'\n') {
+            Some(i) => (&buf[..i], i + 1),
+            None => (buf, buf.len()),
+        };
+        let end = chunk.len() < done;
+        if !too_long && line.len() + chunk.len() <= max {
+            line.extend_from_slice(chunk);
+        } else {
+            too_long = true;
+            line = Vec::new();
+        }
+        r.consume(done);
+        if end {
+            return Ok(Some((!too_long).then_some(line)));
+        }
+    }
+}
+
+/// One message in, at most one reply out (notifications and client responses get none).
+/// `call` runs a tool.
+pub fn handle(msg: &Value, call: impl Fn(&str, Value) -> Result<String, String>) -> Option<Value> {
+    let Some(obj) = msg.as_object() else {
+        return Some(error(Value::Null, -32600, "invalid request"));
+    };
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        if obj.contains_key("result") || obj.contains_key("error") {
+            return None; // a response from the client: this server sends no requests
+        }
+        return Some(error(Value::Null, -32600, "invalid request"));
+    };
+    let id = obj.get("id")?.clone(); // no id: a notification
+    if !(id.is_string() || id.is_i64() || id.is_u64()) {
+        return Some(error(
+            Value::Null,
+            -32600,
+            "id must be a string or an integer",
+        ));
+    }
+    let params = &msg["params"];
+    let meta = &params["_meta"];
+    if !meta[META_VERSION].is_null() || !meta[META_CAPS].is_null() {
+        match meta[META_VERSION].as_str() {
+            Some(MODERN) => {}
+            Some(v) => {
+                return Some(json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32022, "message": "Unsupported protocol version",
+                    "data": {"supported": [MODERN], "requested": clip(v, 32)}}}));
+            }
+            None => return Some(error(id, -32602, "_meta needs a protocolVersion string")),
+        }
+        if !meta[META_CAPS].is_object() {
             return Some(error(id, -32602, "missing clientCapabilities in _meta"));
         }
     }
@@ -60,13 +107,28 @@ pub fn handle(msg: &Value, call: impl Fn(&str, Value) -> Result<String, String>)
         "initialize" => initialize(params["protocolVersion"].as_str()),
         "ping" => json!({}),
         "tools/list" => tools::list(),
-        "tools/call" => tool_result(call(
-            params["name"].as_str().unwrap_or(""),
-            params["arguments"].clone(),
-        )),
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or("");
+            if !tools::TOOLS.iter().any(|t| t.name == name) {
+                return Some(error(
+                    id,
+                    -32602,
+                    "unknown tool; tools: scene ops look py help",
+                ));
+            }
+            tool_result(call(name, params["arguments"].clone()))
+        }
         _ => return Some(error(id, -32601, "method not found")),
     };
     Some(json!({"jsonrpc": "2.0", "id": id, "result": complete(result)}))
+}
+
+fn clip(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 fn discover() -> Value {
@@ -178,6 +240,56 @@ mod tests {
         let n = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
         assert!(handle(&n, no_blender).is_none());
         assert_eq!(modern("nope", json!({}))["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn malformed_messages_get_invalid_request() {
+        for m in [
+            json!([]),
+            json!(5),
+            json!(null),
+            json!({"id": 1}),
+            json!({"id": 1.5, "method": "ping"}),
+            json!({"id": [1], "method": "ping"}),
+        ] {
+            assert_eq!(
+                handle(&m, no_blender).unwrap()["error"]["code"],
+                -32600,
+                "{m}"
+            );
+        }
+        let response = json!({"jsonrpc":"2.0","id":7,"result":{}});
+        assert!(handle(&response, no_blender).is_none());
+    }
+
+    #[test]
+    fn modern_meta_is_checked_and_echoes_are_bounded() {
+        let long = "9".repeat(5000);
+        let msg = json!({"jsonrpc":"2.0","id":2,"method":"ping","params":{"_meta":{META_VERSION: long, META_CAPS:{}}}});
+        assert!(handle(&msg, no_blender).unwrap().to_string().len() < 300);
+        let msg = json!({"jsonrpc":"2.0","id":2,"method":"ping","params":{"_meta":{META_VERSION: 5, META_CAPS:{}}}});
+        assert_eq!(handle(&msg, no_blender).unwrap()["error"]["code"], -32602);
+        let msg = json!({"jsonrpc":"2.0","id":2,"method":"ping","params":{"_meta":{META_CAPS:{}}}});
+        assert_eq!(handle(&msg, no_blender).unwrap()["error"]["code"], -32602);
+        let r = modern("tools/call", json!({"name": "x".repeat(3000)}));
+        assert_eq!(r["error"]["code"], -32602);
+        assert!(r.to_string().len() < 200);
+    }
+
+    #[test]
+    fn lines_are_bounded_and_bytes_kept_raw() {
+        let mut input = io::Cursor::new(b"ab\ncdefgh\n\xff\nlast".to_vec());
+        assert_eq!(
+            next_line(&mut input, 4).unwrap(),
+            Some(Some(b"ab".to_vec()))
+        );
+        assert_eq!(next_line(&mut input, 4).unwrap(), Some(None));
+        assert_eq!(next_line(&mut input, 4).unwrap(), Some(Some(vec![0xff])));
+        assert_eq!(
+            next_line(&mut input, 4).unwrap(),
+            Some(Some(b"last".to_vec()))
+        );
+        assert_eq!(next_line(&mut input, 4).unwrap(), None);
     }
 
     #[test]

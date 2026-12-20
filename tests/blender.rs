@@ -204,7 +204,7 @@ fn mcp_and_cli_give_the_same_text() {
     assert_eq!(replies[3]["result"]["isError"], true);
     assert_eq!(
         text(3),
-        "0 error: KeyError: \"unknown op 'nope'; help lists ops\"\nops 1+ not run"
+        "op 0: KeyError: unknown op 'nope'; help lists ops; 0 done, rest not run"
     );
     let cli = bmcp(&home, &["ops", r#"[["nope",{}],["nope",{}]]"#]);
     assert!(!cli.status.success());

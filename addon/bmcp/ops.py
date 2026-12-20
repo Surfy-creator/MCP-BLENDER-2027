@@ -39,9 +39,9 @@ def help(args, server):
     name = args.get("op")
     if not name:
         return "\n".join(f"{n}: {_doc(fn)[0]}" for n, fn in EDITS.items()) or "no ops"
-    fn = EDITS.get(name)
-    if fn is None:
-        raise KeyError(f"unknown op {name!r}; help lists ops")
+    fn = EDITS.get(name) or TOOL_OPS.get(name)
+    if fn is None or fn.__doc__ is None:
+        raise KeyError(f"unknown op {str(name)[:40]!r}; help lists ops")
     return "\n".join(_doc(fn))
 
 
@@ -53,7 +53,7 @@ def _doc(fn):
 @tool
 def batch(args, server):
     """Runs edit ops in order as one undo step; stops at the first error. One line per op.
-    A failed batch comes back as {"failed": true, "text": ...} so clients flag it as an error."""
+    A failure is one error line naming the op; the ops before it stay applied."""
     ops = args.get("ops")
     if not isinstance(ops, list) or not ops:
         raise ValueError("ops must be a non-empty list of [op, {args}]")
@@ -63,20 +63,19 @@ def batch(args, server):
             name, op_args = _unpack(item, i)
             fn = EDITS.get(name)
             if fn is None:
-                raise KeyError(f"unknown op {name!r}; help lists ops")
+                raise KeyError(f"unknown op {name[:40]!r}; help lists ops")
             out.append(f"{i} {name}: {fn(op_args) or 'ok'}")
-    except Exception as e:  # noqa: BLE001 — report which op failed, keep the ones before
-        failed = len(out)
-        out.append(f"{failed} error: {short_error(e)}")
-        if failed < len(ops) - 1:
-            out.append(f"ops {failed + 1}+ not run")
-    else:
-        failed = None
-    done = len(ops) if failed is None else failed
-    if done:
-        bpy.ops.ed.undo_push(message=f"bmcp: {done} ops")
-    text = "\n".join(out)
-    return text if failed is None else {"failed": True, "text": text}
+    except Exception as e:  # re-raised as one line naming the failed op
+        done = len(out)
+        raise BatchError(f"op {done}: {short_error(e)}; {done} done, rest not run") from e
+    finally:
+        if out:
+            bpy.ops.ed.undo_push(message=f"bmcp: {len(out)} ops")
+    return "\n".join(out)
+
+
+class BatchError(Exception):
+    pass
 
 
 def _unpack(item, i):

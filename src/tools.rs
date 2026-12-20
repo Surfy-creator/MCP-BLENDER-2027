@@ -78,19 +78,16 @@ pub fn call(name: &str, args: Value) -> Result<String, String> {
     let tool = TOOLS
         .iter()
         .find(|t| t.name == name)
-        .ok_or_else(|| format!("unknown tool {name}; tools: scene ops look py help"))?;
+        .ok_or("unknown tool; tools: scene ops look py help")?;
     let args = match args {
         Value::Null => json!({}),
         Value::Object(_) => args,
         _ => return Err("arguments must be an object".into()),
     };
-    let v = Client::connect_default()
+    Client::connect_default()
         .and_then(|mut c| c.call(tool.op, args))
-        .map_err(|e| clip(&e, 200))?;
-    if v["failed"] == true {
-        return Err(render(v["text"].clone()));
-    }
-    Ok(render(v))
+        .map(render)
+        .map_err(|e| clip(&e, 200))
 }
 
 /// At most `max` bytes, cut on a character boundary.
