@@ -135,14 +135,6 @@ class ServerTest(unittest.TestCase):
         self.assertIn("ok", self.call(c, "x"))
         self.assertEqual(len(stalled), srv.MAX_PENDING + 8)
 
-    def test_connections_over_the_thread_cap_are_refused(self):
-        old = srv.MAX_THREADS
-        srv.MAX_THREADS = 1
-        self.addCleanup(setattr, srv, "MAX_THREADS", old)
-        first = self.connect()
-        wire.read_frame(first)  # its thread is alive, waiting for the proof
-        self.assert_closed(self.connect())
-
     def test_client_over_the_limit_gets_a_one_line_error(self):
         for _ in range(srv.MAX_CLIENTS):
             c, _, _ = self.auth()

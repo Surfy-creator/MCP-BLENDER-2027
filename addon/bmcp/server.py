@@ -19,7 +19,6 @@ IDLE_TIMEOUT = 900.0  # authenticated connection with no request; the client rec
 CALL_TIMEOUT = 300.0  # the Rust client waits a little longer than this
 MAX_PENDING = 32  # connections in their handshake; when full, the oldest is dropped
 MAX_CLIENTS = 8  # authenticated connections
-MAX_THREADS = 2 * MAX_PENDING + MAX_CLIENTS  # connection threads; beyond, new ones are refused
 MAX_ERROR = 200  # bytes
 
 
@@ -109,7 +108,6 @@ class Server:
         self._lock = threading.Lock()
         self._pending = collections.deque()  # sockets in their handshake, oldest first
         self._clients = set()  # authenticated sockets
-        self._threads = 0  # live connection threads
         self._stop = threading.Event()
         self.executed = 0
         self.key = secrets.token_bytes(32)
@@ -125,35 +123,28 @@ class Server:
                 conn, _ = self._sock.accept()
             except OSError:
                 return
+            # Never refuse: a flood would then lock real clients out. Evicting the oldest
+            # pending peer bounds threads to about accept rate x HANDSHAKE_TIMEOUT.
             with self._lock:
-                if self._threads >= MAX_THREADS:
-                    conn.close()  # flood: refuse without spending a thread
-                    continue
                 if len(self._pending) >= MAX_PENDING:
-                    _shutdown(self._pending.popleft())  # a stalled peer cannot lock others out
+                    _shutdown(self._pending.popleft())
                 self._pending.append(conn)
-                self._threads += 1
             try:
                 threading.Thread(target=self._serve, args=(conn,), name="bmcp-client", daemon=True).start()
             except RuntimeError:  # no thread available: drop this connection, keep accepting
                 with self._lock:
-                    self._threads -= 1
                     if conn in self._pending:
                         self._pending.remove(conn)
                 conn.close()
 
     def _serve(self, conn):
-        try:
-            with conn:
-                if self._authenticate(conn) and self._admit(conn):
-                    try:
-                        self._loop(conn)
-                    finally:
-                        with self._lock:
-                            self._clients.discard(conn)
-        finally:
-            with self._lock:
-                self._threads -= 1
+        with conn:
+            if self._authenticate(conn) and self._admit(conn):
+                try:
+                    self._loop(conn)
+                finally:
+                    with self._lock:
+                        self._clients.discard(conn)
 
     def _authenticate(self, conn):
         try:

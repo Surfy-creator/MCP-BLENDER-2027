@@ -127,6 +127,46 @@ fn bridge_against_real_blender() {
 
 #[test]
 #[ignore = "needs BLENDER_EXE"]
+fn connect_flood_does_not_lock_clients_out() {
+    let mut home = Home::new("flood");
+    let s = home.spawn();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flooders: Vec<_> = (0..16)
+        .map(|_| {
+            let stop = stop.clone();
+            let port = s.port;
+            std::thread::spawn(move || {
+                let mut held = std::collections::VecDeque::new();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Ok(c) = TcpStream::connect(("127.0.0.1", port)) {
+                        held.push_back(c);
+                    }
+                    if held.len() > 300 {
+                        held.pop_front();
+                    }
+                }
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_secs(1));
+    let ok = (0..3)
+        .filter(|_| {
+            std::thread::sleep(Duration::from_millis(300));
+            Client::connect(&s)
+                .map_err(|e| e.to_string())
+                .and_then(|mut c| c.call("ping", json!({})))
+                .is_ok()
+        })
+        .count();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for f in flooders {
+        f.join().unwrap();
+    }
+    assert_eq!(ok, 3, "pings refused during the flood");
+}
+
+#[test]
+#[ignore = "needs BLENDER_EXE"]
 fn dead_session_is_skipped_and_removed() {
     let mut home = Home::new("stale");
     let older = home.spawn();
