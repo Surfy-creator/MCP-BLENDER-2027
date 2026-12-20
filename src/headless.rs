@@ -9,7 +9,8 @@ use std::process::Command;
 /// variable, never inside the Python source.
 pub fn command(blender: &Path, addon_parent: &Path, blend: Option<&Path>) -> Command {
     let mut c = Command::new(blender);
-    c.arg("--background");
+    // Never run Python embedded in a .blend, whatever the user preferences say.
+    c.args(["--background", "--disable-autoexec"]);
     match blend {
         Some(f) => c.arg(f),
         None => c.arg("--factory-startup"),

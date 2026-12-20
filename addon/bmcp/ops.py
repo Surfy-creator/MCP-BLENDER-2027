@@ -14,5 +14,5 @@ OPS = {"ping": ping}
 def run(op, args, server):
     fn = OPS.get(op)
     if fn is None:
-        raise KeyError(f"unknown op {op!r}; `help` lists ops")
+        raise KeyError(f"unknown op {op!r}; ops: {', '.join(OPS)}")
     return fn(args, server)

@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -92,7 +93,16 @@ class ServerTest(unittest.TestCase):
     def test_malformed_request_keeps_connection(self):
         c, _, _ = self.auth()
         wire.read_frame(c)
-        for raw in (b"{not json", b"[1,2]", b'{"id":1,"op":2}', b'{"id":1,"op":"x","args":[]}'):
+        bad = (
+            b"{not json",
+            b"[1,2]",
+            b'{"id":1,"op":2}',
+            b'{"id":1,"op":"x","args":[]}',
+            b'{"id":NaN,"op":"x"}',
+            b'{"id":"1","op":"x"}',
+            b"[" * 200000,
+        )
+        for raw in bad:
             wire.write_frame(c, raw)
             self.assertTrue(json.loads(wire.read_frame(c))["err"].startswith("bad request"))
         self.assertEqual(self.s.executed, 0)
@@ -118,12 +128,32 @@ class ServerTest(unittest.TestCase):
         wire.write_frame(c, b"\1" * 10)
         self.assert_closed(c)
 
-    def test_stalled_handshakes_do_not_block_clients(self):
-        stalled = [self.connect() for _ in range(srv.MAX_CLIENTS)]
+    def test_stalled_handshakes_do_not_lock_clients_out(self):
+        stalled = [self.connect() for _ in range(srv.MAX_PENDING + 8)]
         c, _, _ = self.auth()
         wire.read_frame(c)
         self.assertIn("ok", self.call(c, "x"))
-        self.assertEqual(len(stalled), srv.MAX_CLIENTS)
+        self.assertEqual(len(stalled), srv.MAX_PENDING + 8)
+
+    def test_client_over_the_limit_gets_a_one_line_error(self):
+        for _ in range(srv.MAX_CLIENTS):
+            c, _, _ = self.auth()
+            wire.read_frame(c)
+        extra, _, _ = self.auth()
+        wire.read_frame(extra)  # server proof
+        self.assertIn("too many clients", json.loads(wire.read_frame(extra))["err"])
+        self.assert_closed(extra)
+
+    def test_close_disconnects_clients(self):
+        c, _, _ = self.auth()
+        wire.read_frame(c)
+        self.s.close()
+        self.assert_closed(c)
+
+    def test_errors_are_one_line_and_bounded(self):
+        text = srv.short_error(ValueError("é\n" * 300))
+        self.assertNotIn("\n", text)
+        self.assertLessEqual(len(text.encode()), srv.MAX_ERROR)
 
     def test_handshake_has_an_overall_deadline(self):
         old = srv.HANDSHAKE_TIMEOUT
@@ -142,9 +172,9 @@ class ServerTest(unittest.TestCase):
 
 
 class TimeoutTest(unittest.TestCase):
-    def test_timed_out_call_never_runs_later(self):
+    def start(self, executor):
         d = tempfile.mkdtemp(prefix="bmcp-test-")
-        s = srv.Server(execute, d, call_timeout=0.3)  # no main loop: nothing drains the queue
+        s = srv.Server(executor, d, call_timeout=0.3)
         self.addCleanup(os.rmdir, d)
         self.addCleanup(s.close)
         c = socket.create_connection(("127.0.0.1", s.port), timeout=5)
@@ -154,9 +184,18 @@ class TimeoutTest(unittest.TestCase):
         wire.write_frame(c, nc + wire.proof(s.key, b"client", ns, nc))
         wire.read_frame(c)
         wire.write_frame(c, json.dumps({"id": 1, "op": "x"}).encode())
+        return s, c
+
+    def test_timed_out_call_never_runs_later(self):
+        s, c = self.start(execute)  # no main loop: nothing drains the queue
         self.assertIn("cancelled before Blender ran it", json.loads(wire.read_frame(c))["err"])
         s.drain(budget=0.5)
         self.assertEqual(s.executed, 0)
+
+    def test_call_still_running_at_timeout_is_reported(self):
+        s, c = self.start(lambda op, args: time.sleep(0.8))
+        threading.Thread(target=s.drain, kwargs={"budget": 2}, daemon=True).start()
+        self.assertIn("still running", json.loads(wire.read_frame(c))["err"])
 
 
 if __name__ == "__main__":

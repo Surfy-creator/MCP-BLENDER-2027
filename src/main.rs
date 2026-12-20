@@ -39,10 +39,17 @@ fn run_headless(args: &[String]) -> Result<(), String> {
     let mut blend = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        let mut value = || {
+            it.next()
+                .map(PathBuf::from)
+                .ok_or(format!("{a} needs a value"))
+        };
         match a.as_str() {
-            "--blender" => blender = it.next().map(PathBuf::from),
-            "--addon" => addon = it.next().map(PathBuf::from),
-            f => blend = Some(PathBuf::from(f)),
+            "--blender" => blender = Some(value()?),
+            "--addon" => addon = Some(value()?),
+            f if f.starts_with('-') => return Err(format!("unknown option {f}\n{USAGE}")),
+            f if blend.is_none() => blend = Some(PathBuf::from(f)),
+            f => return Err(format!("unexpected argument {f}\n{USAGE}")),
         }
     }
     let blender = blender.ok_or("Blender not found: pass --blender or set BLENDER_EXE")?;

@@ -157,15 +157,22 @@ mod tests {
     }
 
     #[test]
-    fn session_debug_hides_the_key() {
-        let s = crate::session::Session {
-            pid: 1,
-            port: 2,
-            key: [0xab; KEY_LEN],
-            path: "x".into(),
-        };
-        assert!(!format!("{s:?}").contains("171"));
-        assert!(format!("{s:?}").contains("redacted"));
+    fn truncated_server_proof_is_rejected() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let ns = [9u8; NONCE_LEN];
+            write_frame(&mut s, &[MAGIC, &ns[..]].concat()).unwrap();
+            let msg = read_frame(&mut s, NONCE_LEN + TAG_LEN).unwrap();
+            let tag = mac(&KEY, b"server", &msg[..NONCE_LEN], &ns)
+                .finalize()
+                .into_bytes();
+            write_frame(&mut s, &tag[..10]).unwrap();
+        });
+        let err = client_handshake(&mut connect(port), &KEY).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        h.join().unwrap();
     }
 
     #[test]

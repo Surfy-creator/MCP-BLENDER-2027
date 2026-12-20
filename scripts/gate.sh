@@ -31,13 +31,11 @@ step test cargo test --quiet
 step addon-test "$PYTHON" -I -m unittest discover -s addon/tests
 if [ -n "${BLENDER_EXE:-}" ]; then step blender-test cargo test --quiet -- --ignored
 else skip_step blender-test "BLENDER_EXE not set"; fi
-if command -v cargo-audit >/dev/null; then step audit cargo audit --deny warnings
-else skip_step audit "cargo-audit not installed"; fi
+# Security and lint tools are required: a missing tool fails the gate, it is never skipped.
+step audit cargo audit --deny warnings
 step no-egress no_egress
-if command -v gitleaks >/dev/null; then step secrets gitleaks detect --no-banner --redact
-else skip_step secrets "gitleaks not installed"; fi
-if command -v ruff >/dev/null; then step addon-lint ruff check addon
-else skip_step addon-lint "ruff not installed"; fi
+step secrets gitleaks detect --no-banner --redact
+step addon-lint ruff check addon
 
 [ $fail -eq 0 ] && verdict=pass || verdict=fail
 echo "GATE $verdict passed=$pass failed=$fail skipped=$skip${failed_steps:+ failed_steps:$failed_steps}"

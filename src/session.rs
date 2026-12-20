@@ -96,6 +96,21 @@ mod tests {
     }
 
     #[test]
+    fn debug_hides_the_key() {
+        let s = Session {
+            pid: 1,
+            port: 2,
+            key: [0xab; KEY_LEN],
+            path: "x".into(),
+        };
+        let shown = format!("{s:?}");
+        assert!(
+            !shown.contains("171") && shown.contains("redacted"),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn key_must_be_64_hex_chars() {
         assert!(decode_key(&"0".repeat(63)).is_none());
         assert!(decode_key(&"zz".repeat(KEY_LEN)).is_none());
