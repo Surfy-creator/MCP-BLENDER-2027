@@ -84,10 +84,13 @@ pub fn call(name: &str, args: Value) -> Result<String, String> {
         Value::Object(_) => args,
         _ => return Err("arguments must be an object".into()),
     };
-    Client::connect_default()
+    let v = Client::connect_default()
         .and_then(|mut c| c.call(tool.op, args))
-        .map(render)
-        .map_err(|e| clip(&e, 200))
+        .map_err(|e| clip(&e, 200))?;
+    if v["failed"] == true {
+        return Err(render(v["text"].clone()));
+    }
+    Ok(render(v))
 }
 
 /// At most `max` bytes, cut on a character boundary.

@@ -6,6 +6,8 @@ their docstring's first line is what `help` shows, the rest is what `help <op>` 
 
 import bpy
 
+from .server import short_error
+
 TOOL_OPS = {}
 EDITS = {}
 
@@ -50,7 +52,8 @@ def _doc(fn):
 
 @tool
 def batch(args, server):
-    """Runs edit ops in order as one undo step; stops at the first error. One line per op."""
+    """Runs edit ops in order as one undo step; stops at the first error. One line per op.
+    A failed batch comes back as {"failed": true, "text": ...} so clients flag it as an error."""
     ops = args.get("ops")
     if not isinstance(ops, list) or not ops:
         raise ValueError("ops must be a non-empty list of [op, {args}]")
@@ -63,15 +66,17 @@ def batch(args, server):
                 raise KeyError(f"unknown op {name!r}; help lists ops")
             out.append(f"{i} {name}: {fn(op_args) or 'ok'}")
     except Exception as e:  # noqa: BLE001 — report which op failed, keep the ones before
-        done = len(out)
-        out.append(f"{done} error: {type(e).__name__}: {e}"[:200])
-        if done < len(ops) - 1:
-            out.append(f"ops {done + 1}+ not run")
+        failed = len(out)
+        out.append(f"{failed} error: {short_error(e)}")
+        if failed < len(ops) - 1:
+            out.append(f"ops {failed + 1}+ not run")
     else:
-        done = len(out)
+        failed = None
+    done = len(ops) if failed is None else failed
     if done:
         bpy.ops.ed.undo_push(message=f"bmcp: {done} ops")
-    return "\n".join(out)
+    text = "\n".join(out)
+    return text if failed is None else {"failed": True, "text": text}
 
 
 def _unpack(item, i):

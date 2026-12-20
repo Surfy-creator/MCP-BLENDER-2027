@@ -190,9 +190,10 @@ mod tests {
     /// T1/T2 budgets (docs/02): what every session pays before its first call.
     #[test]
     fn context_budgets() {
-        let list = modern("tools/list", json!({}))["result"]["tools"].to_string();
+        // The whole JSON-RPC reply line, as the client receives it.
+        let list = modern("tools/list", json!({})).to_string();
         eprintln!(
-            "tools/list tools: {} bytes · instructions: {} bytes",
+            "tools/list reply: {} bytes · instructions: {} bytes",
             list.len(),
             tools::INSTRUCTIONS.len()
         );

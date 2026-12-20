@@ -162,6 +162,9 @@ fn mcp_session(home: &Home, requests: &[Value]) -> Vec<Value> {
 fn mcp_and_cli_give_the_same_text() {
     let mut home = Home::new("mcp");
     home.spawn();
+    // Modern requests carry the protocol version and capabilities in `_meta`.
+    let meta = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}});
     let call = |id: u32, name: &str, args: Value| {
         json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
             "params":{"name":name,"arguments":args}})
@@ -177,9 +180,12 @@ fn mcp_and_cli_give_the_same_text() {
             call(2, "help", json!({})),
             call(3, "ops", json!({"ops":[["nope",{}],["nope",{}]]})),
             call(4, "py", json!({"code":"1"})),
+            json!({"jsonrpc":"2.0","id":5,"method":"server/discover","params":{"_meta":meta}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call",
+                "params":{"name":"help","arguments":{},"_meta":meta}}),
         ],
     );
-    assert_eq!(replies.len(), 5, "{replies:?}"); // the notification gets no reply
+    assert_eq!(replies.len(), 7, "{replies:?}"); // the notification gets no reply
     let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap();
     for (i, r) in replies.iter().enumerate() {
         eprintln!("reply {i}: {} bytes", r.to_string().len());
@@ -188,13 +194,22 @@ fn mcp_and_cli_give_the_same_text() {
     let cli = bmcp(&home, &["help"]);
     assert!(cli.status.success());
     assert_eq!(String::from_utf8_lossy(&cli.stdout).trim_end(), text(2));
+    assert_eq!(text(6), text(2));
+    assert_eq!(
+        replies[5]["result"]["supportedVersions"],
+        json!(["2026-07-28"])
+    );
 
+    // A failed batch is an error for both faces, with the same text.
+    assert_eq!(replies[3]["result"]["isError"], true);
     assert_eq!(
         text(3),
         "0 error: KeyError: \"unknown op 'nope'; help lists ops\"\nops 1+ not run"
     );
     let cli = bmcp(&home, &["ops", r#"[["nope",{}],["nope",{}]]"#]);
-    assert_eq!(String::from_utf8_lossy(&cli.stdout).trim_end(), text(3));
+    assert!(!cli.status.success());
+    let err = String::from_utf8_lossy(&cli.stderr);
+    assert_eq!(err.trim_end().strip_prefix("bmcp: "), Some(text(3)));
 
     // Not served yet by the add-on: an error result, one line, ≤ 200 bytes.
     assert_eq!(replies[4]["result"]["isError"], true);
