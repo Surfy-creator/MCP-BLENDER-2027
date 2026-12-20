@@ -194,7 +194,14 @@ class TimeoutTest(unittest.TestCase):
 
     def test_call_still_running_at_timeout_is_reported(self):
         s, c = self.start(lambda op, args: time.sleep(0.8))
-        threading.Thread(target=s.drain, kwargs={"budget": 2}, daemon=True).start()
+
+        def timer():  # like the GUI timer: drain returns at once while the queue is empty
+            end = time.monotonic() + 2
+            while time.monotonic() < end:
+                s.drain(budget=1)
+                time.sleep(0.01)
+
+        threading.Thread(target=timer, daemon=True).start()
         self.assertIn("still running", json.loads(wire.read_frame(c))["err"])
 
 
