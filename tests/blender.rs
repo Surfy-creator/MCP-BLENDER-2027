@@ -116,6 +116,13 @@ fn bridge_against_real_blender() {
 
     // Only the ping of `executed` itself ran in between.
     assert_eq!(executed(&s), before + 1);
+
+    // 40 silent sockets (more than the add-on's pending limit) do not lock a client out.
+    let stalled: Vec<TcpStream> = (0..40)
+        .map(|_| TcpStream::connect(("127.0.0.1", s.port)).unwrap())
+        .collect();
+    assert_eq!(executed(&s), before + 2);
+    drop(stalled);
 }
 
 #[test]

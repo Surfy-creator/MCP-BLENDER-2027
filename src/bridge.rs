@@ -85,6 +85,8 @@ impl Client {
     }
 }
 
+/// `InvalidData` comes from a hello that is not `bmcp1` (another program on the port). If the
+/// protocol ever changes, bump the magic and accept both here before removing anything.
 fn is_gone(e: &io::Error) -> bool {
     matches!(
         e.kind(),

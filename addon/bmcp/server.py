@@ -19,6 +19,7 @@ IDLE_TIMEOUT = 900.0  # authenticated connection with no request; the client rec
 CALL_TIMEOUT = 300.0  # the Rust client waits a little longer than this
 MAX_PENDING = 32  # connections in their handshake; when full, the oldest is dropped
 MAX_CLIENTS = 8  # authenticated connections
+MAX_THREADS = 2 * MAX_PENDING + MAX_CLIENTS  # connection threads; beyond, new ones are refused
 MAX_ERROR = 200  # bytes
 
 
@@ -108,6 +109,7 @@ class Server:
         self._lock = threading.Lock()
         self._pending = collections.deque()  # sockets in their handshake, oldest first
         self._clients = set()  # authenticated sockets
+        self._threads = 0  # live connection threads
         self._stop = threading.Event()
         self.executed = 0
         self.key = secrets.token_bytes(32)
@@ -124,19 +126,34 @@ class Server:
             except OSError:
                 return
             with self._lock:
+                if self._threads >= MAX_THREADS:
+                    conn.close()  # flood: refuse without spending a thread
+                    continue
                 if len(self._pending) >= MAX_PENDING:
                     _shutdown(self._pending.popleft())  # a stalled peer cannot lock others out
                 self._pending.append(conn)
-            threading.Thread(target=self._serve, args=(conn,), name="bmcp-client", daemon=True).start()
+                self._threads += 1
+            try:
+                threading.Thread(target=self._serve, args=(conn,), name="bmcp-client", daemon=True).start()
+            except RuntimeError:  # no thread available: drop this connection, keep accepting
+                with self._lock:
+                    self._threads -= 1
+                    if conn in self._pending:
+                        self._pending.remove(conn)
+                conn.close()
 
     def _serve(self, conn):
-        with conn:
-            if self._authenticate(conn) and self._admit(conn):
-                try:
-                    self._loop(conn)
-                finally:
-                    with self._lock:
-                        self._clients.discard(conn)
+        try:
+            with conn:
+                if self._authenticate(conn) and self._admit(conn):
+                    try:
+                        self._loop(conn)
+                    finally:
+                        with self._lock:
+                            self._clients.discard(conn)
+        finally:
+            with self._lock:
+                self._threads -= 1
 
     def _authenticate(self, conn):
         try:
@@ -172,7 +189,7 @@ class Server:
         try:
             rid, op, args = parse_request(raw)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
-            return _reply(None, err="bad request: " + short_error(e))
+            return _reply(None, err=one_line(f"bad request: {type(e).__name__}: {e}"))
         call = Call(op, args)
         self._queue.put(call)
         if call.done.wait(self._call_timeout):
